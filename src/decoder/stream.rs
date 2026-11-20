@@ -293,8 +293,9 @@ fn fax_byte_iter<R: Read>(reader: R, len: u64, fill_order: u16) -> FaxBytes<R> {
 pub struct Group4Reader<R: Read> {
     decoder: fax34::decoder::Group4Decoder<FaxBytes<R>>,
     line_buf: io::Cursor<Vec<u8>>,
+    row_bytes: usize,
     height: u32,
-    width: u16,
+    width: u32,
     y: u32,
 }
 
@@ -306,15 +307,17 @@ impl<R: Read> Group4Reader<R> {
         compressed_length: u64,
         fill_order: u16,
     ) -> crate::TiffResult<Self> {
-        let width = u16::try_from(dimensions.0)?;
+        let width = dimensions.0;
         let height = dimensions.1;
+        let row_bytes = usize::try_from(width)?.div_ceil(8);
 
         Ok(Self {
             decoder: fax34::decoder::Group4Decoder::new(
                 fax_byte_iter(reader, compressed_length, fill_order),
                 width,
             )?,
-            line_buf: io::Cursor::new(Vec::with_capacity(width.into())),
+            line_buf: io::Cursor::new(Vec::with_capacity(row_bytes)),
+            row_bytes,
             width,
             height,
             y: 0,
@@ -344,7 +347,7 @@ impl<R: Read> Read for Group4Reader<R> {
                     let transitions = fax34::decoder::pels(self.decoder.transition(), self.width);
 
                     let buffer = self.line_buf.get_mut();
-                    buffer.resize(usize::from(self.width).div_ceil(8), 0u8);
+                    buffer.resize(self.row_bytes, 0u8);
 
                     let target = &mut buffer[..];
 
@@ -408,8 +411,9 @@ type OwnedBitReader = fax34::ByteReader<
 pub struct Group3Reader {
     reader: OwnedBitReader,
     line_buf: io::Cursor<Vec<u8>>,
+    row_bytes: usize,
     height: u32,
-    width: u16,
+    width: u32,
     y: u32,
 }
 
@@ -421,8 +425,9 @@ impl Group3Reader {
         compressed_length: u64,
         fill_order: u16,
     ) -> crate::TiffResult<Self> {
-        let width = u16::try_from(dimensions.0)?;
+        let width = dimensions.0;
         let height = dimensions.1;
+        let row_bytes = usize::try_from(width)?.div_ceil(8);
 
         // Buffer all compressed data and apply FillOrder bit reversal
         let mut compressed = vec![0u8; compressed_length as usize];
@@ -442,7 +447,8 @@ impl Group3Reader {
 
         Ok(Self {
             reader: bit_reader,
-            line_buf: io::Cursor::new(Vec::with_capacity(width.into())),
+            line_buf: io::Cursor::new(Vec::with_capacity(row_bytes)),
+            row_bytes,
             width,
             height,
             y: 0,
@@ -463,10 +469,10 @@ impl Group3Reader {
     fn with_markup<R: fax34::BitReader>(
         decoder: fn(&mut R) -> Option<u16>,
         reader: &mut R,
-    ) -> Option<u16> {
-        let mut sum = 0u16;
+    ) -> Option<u32> {
+        let mut sum = 0u32;
         while let Some(n) = decoder(reader) {
-            sum = sum.checked_add(n)?;
+            sum = sum.checked_add(u32::from(n))?;
             if n < 64 {
                 return Some(sum);
             }
@@ -483,7 +489,7 @@ impl Read for Group3Reader {
         {
             // Decode one line of alternating white/black run-lengths
             let mut transitions = Vec::new();
-            let mut a0 = 0u16;
+            let mut a0 = 0u32;
             let mut is_white = true;
             loop {
                 let run = if is_white {
@@ -507,10 +513,9 @@ impl Read for Group3Reader {
             self.y += 1;
 
             // Convert transitions to packed bilevel output
-            let bytes_per_line = usize::from(self.width).div_ceil(8);
             let buffer = self.line_buf.get_mut();
             buffer.clear();
-            buffer.resize(bytes_per_line, 0u8);
+            buffer.resize(self.row_bytes, 0u8);
 
             let pels = fax34::decoder::pels(&transitions, self.width);
             for (i, c) in pels.enumerate() {

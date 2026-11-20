@@ -17,6 +17,8 @@ Changes:
   now come with a strong error guarantee. They will not modify the current
   directory state if they fail. This includes the failure to interpret an IFD
   as a supported image in the case of `*_image` variants.
+- Upgraded the `fax` dependency from `0.2` to `0.3`. This lifts the
+  65535-pixel width limit on CCITT Group 4 compressed images.
 
 Compatibility:
 - Changed how tiled TIFF files are detected. The presence of a TileWidth OR

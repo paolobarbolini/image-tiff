@@ -1035,6 +1035,13 @@ fn test_decode_huge_g4() {
     }
 }
 
+#[test]
+#[cfg(feature = "fax")]
+fn test_decode_wide_g4() {
+    // magick -size 70000x4 xc:white -fill black -draw 'rectangle 65530,1 65599,2' -monochrome -compress Group4 wide_g4.tif
+    test_image_sum_u8("wide_g4.tif", ColorType::Gray(1), 8920794);
+}
+
 // ---- WhiteIsZero tests across bit depths ----
 
 // WhiteIsZero + extended bit depth (12-bit gray, synthetic 4x2 image)
