@@ -973,6 +973,41 @@ fn test_fax4_white_is_min() {
 }
 
 #[test]
+#[cfg(feature = "fax")]
+fn test_tiled_fax3_gray_i1() {
+    // tiffcp -c g3 -t -w 128 -l 64 imagemagick_group4.tiff tiled-fax3-gray-i1.tif
+    //
+    // The last codes of some tiles are followed by fewer bits than the fax crate's lookup tables
+    // read ahead.
+    test_image_sum_u8("tiled-fax3-gray-i1.tif", ColorType::Gray(1), 3742820);
+}
+
+#[test]
+#[cfg(feature = "fax")]
+fn test_tiled_fax3_missing_rows() {
+    let path = PathBuf::from(TEST_IMAGE_DIR).join("tiled-fax3-gray-i1.tif");
+    let mut data = std::fs::read(path).expect("Cannot find test image!");
+
+    let (first_offset, first_byte_count) = {
+        let mut decoder = Decoder::open(Cursor::new(&data)).expect("Cannot create decoder");
+        decoder.next_image().expect("Cannot read image IFD");
+        let mut ifd = decoder.current_ifd();
+        let offsets = ifd.get_tag_u32_vec(tiff::tags::Tag::TileOffsets).unwrap();
+        let byte_counts = ifd
+            .get_tag_u32_vec(tiff::tags::Tag::TileByteCounts)
+            .unwrap();
+        (offsets[0] as usize, byte_counts[0] as usize)
+    };
+
+    // Zeros are only fill bits, so this leaves the first tile without its last rows.
+    data[first_offset + first_byte_count / 2..first_offset + first_byte_count].fill(0);
+
+    let mut decoder = Decoder::open(Cursor::new(&data)).expect("Cannot create decoder");
+    decoder.next_image().expect("Cannot read image IFD");
+    assert!(decoder.read_image().is_err());
+}
+
+#[test]
 fn write_extra_bits_image() {
     use tiff::{encoder, tags::ExtraSamples};
 

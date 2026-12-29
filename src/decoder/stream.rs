@@ -393,23 +393,20 @@ impl<R: Read> Read for Group4Reader<R> {
     }
 }
 
-/// Owning byte reader for Group 3 decoding: the compressed data is consumed
-/// into an iterator so the reader doesn't borrow the buffer.
+/// Owning decoder for Group 3 decoding: the compressed data is consumed
+/// into an iterator so the decoder doesn't borrow the buffer.
 #[cfg(feature = "fax")]
-type OwnedBitReader = fax34::ByteReader<
-    core::iter::Map<std::vec::IntoIter<u8>, fn(u8) -> Result<u8, std::convert::Infallible>>,
+type OwnedGroup3Decoder = fax34::decoder::Group3Decoder<
+    core::iter::Map<
+        core::iter::Chain<std::vec::IntoIter<u8>, core::array::IntoIter<u8, 2>>,
+        fn(u8) -> Result<u8, std::convert::Infallible>,
+    >,
 >;
 
 /// Decodes CCITT Group 3 (T.4) 1D compressed data line by line.
-///
-/// The fax crate's `Group3Decoder` has a bug where `new()` doesn't consume the
-/// initial EOL marker, causing its lookup tables to destructively consume bits
-/// from the EOL when trying to decode run-length codes. We work around this by
-/// using the crate's lower-level `white::decode` / `black::decode` functions
-/// and handling EOL markers ourselves.
 #[cfg(feature = "fax")]
 pub struct Group3Reader {
-    reader: OwnedBitReader,
+    decoder: OwnedGroup3Decoder,
     line_buf: io::Cursor<Vec<u8>>,
     row_bytes: usize,
     height: u32,
@@ -438,46 +435,25 @@ impl Group3Reader {
             }
         }
 
-        // Create an owning bit reader (Vec consumed by into_iter, no borrow issues)
-        let map_fn: fn(u8) -> Result<u8, std::convert::Infallible> = Ok;
-        let mut bit_reader = fax34::ByteReader::new(compressed.into_iter().map(map_fn)).unwrap();
+        // The fax crate expects an EOL after every line, but libtiff writes it before each line,
+        // which leaves the last line of a chunk without one. Appending an EOL (0x00 0x01, with its
+        // leading zeros as fill bits) makes up for that, and also gives the fax crate's lookup
+        // tables the bits they read ahead when matching the last codes of the chunk.
+        let compressed = compressed.into_iter().chain([0x00, 0x01]);
 
-        // Skip fill bits + initial EOL marker
-        Self::skip_eol(&mut bit_reader);
+        // Create an owning decoder (Vec consumed by into_iter, no borrow issues)
+        let map_fn: fn(u8) -> Result<u8, std::convert::Infallible> = Ok;
+        let decoder = fax34::decoder::Group3Decoder::new(compressed.map(map_fn))
+            .map_err(std::io::Error::other)?;
 
         Ok(Self {
-            reader: bit_reader,
+            decoder,
             line_buf: io::Cursor::new(Vec::with_capacity(row_bytes)),
             row_bytes,
             width,
             height,
             y: 0,
         })
-    }
-
-    /// Skip zero fill bits followed by the terminating '1' bit of an EOL code.
-    fn skip_eol(reader: &mut impl fax34::BitReader) {
-        while reader.peek(1) == Some(0) {
-            let _ = reader.consume(1);
-        }
-        if reader.peek(1) == Some(1) {
-            let _ = reader.consume(1);
-        }
-    }
-
-    /// Decode a full run-length value (terminal + optional makeup codes).
-    fn with_markup<R: fax34::BitReader>(
-        decoder: fn(&mut R) -> Option<u16>,
-        reader: &mut R,
-    ) -> Option<u32> {
-        let mut sum = 0u32;
-        while let Some(n) = decoder(reader) {
-            sum = sum.checked_add(u32::from(n))?;
-            if n < 64 {
-                return Some(sum);
-            }
-        }
-        None
     }
 }
 
@@ -487,46 +463,25 @@ impl Read for Group3Reader {
         if self.line_buf.position() as usize == self.line_buf.get_ref().len()
             && self.y < self.height
         {
-            // Decode one line of alternating white/black run-lengths
-            let mut transitions = Vec::new();
-            let mut a0 = 0u32;
-            let mut is_white = true;
-            loop {
-                let run = if is_white {
-                    Self::with_markup(fax34::maps::white::decode, &mut self.reader)
-                } else {
-                    Self::with_markup(fax34::maps::black::decode, &mut self.reader)
-                };
-                match run {
-                    Some(len) => {
-                        a0 = match a0.checked_add(len) {
-                            Some(v) => v,
-                            None => break, // overflow = corrupt data
-                        };
-                        transitions.push(a0);
-                        is_white = !is_white;
-                    }
-                    None => break,
-                }
-            }
-
-            self.y += 1;
+            // Unlike Group 4, `End` still comes with a line: the last one before the
+            // end-of-document marker (RTC).
+            self.y = match self.decoder.advance().map_err(std::io::Error::other)? {
+                fax34::decoder::DecodeStatus::Incomplete => self.y + 1,
+                fax34::decoder::DecodeStatus::End => self.height,
+            };
 
             // Convert transitions to packed bilevel output
             let buffer = self.line_buf.get_mut();
             buffer.clear();
             buffer.resize(self.row_bytes, 0u8);
 
-            let pels = fax34::decoder::pels(&transitions, self.width);
+            let pels = fax34::decoder::pels(self.decoder.transitions(), self.width);
             for (i, c) in pels.enumerate() {
                 if c == fax34::Color::Black {
                     buffer[i / 8] |= 1 << (7 - (i % 8));
                 }
             }
             self.line_buf.set_position(0);
-
-            // Skip fill bits + line-ending EOL
-            Self::skip_eol(&mut self.reader);
         }
 
         self.line_buf.read(buf)
