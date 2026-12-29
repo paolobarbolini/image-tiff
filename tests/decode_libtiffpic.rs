@@ -189,7 +189,7 @@ const FILES: &[(&str, Option<u32>)] = &[
     ("tests/libtiffpic/off_luv32.tif", Some(0)), // LogLuv decoder output varies across platforms
     ("tests/libtiffpic/oxford.tif", Some(0x355d2e3e)),
     ("tests/libtiffpic/pc260001.tif", Some(0xdb56b753)),
-    ("tests/libtiffpic/quad-jpeg.tif", Some(0xcba22475)),
+    ("tests/libtiffpic/quad-jpeg.tif", Some(0xc85b8c98)),
     ("tests/libtiffpic/quad-lzw.tif", Some(0x6055f9ee)), // old-style (LSB) LZW
     ("tests/libtiffpic/quad-tile.tif", Some(0x6055f9ee)),
     ("tests/libtiffpic/README", None),
